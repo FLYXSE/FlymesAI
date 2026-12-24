@@ -10,7 +10,7 @@
 import { api } from 'sdk';
 import { completeDetailed } from '../lib/ai.js';
 import { BOT_USERNAME, DEFAULT_MODEL, SYSTEM_PROMPT } from '../lib/config.js';
-import { getAgent, getModel } from '../lib/users.js';
+import { bumpUsage, ensureUser, getAgent, getModel } from '../lib/users.js';
 import { isSubscribed } from '../lib/subscription.js';
 import { providerFor } from '../lib/provider.js';
 import { answerMarkdown } from '../lib/rich.js';
@@ -58,6 +58,8 @@ export default async function (message) {
   let answer;
   let stats;
 
+  if (userId) await ensureUser(userId, message.from ?? {});
+
   if (!userId) {
     answer = noSubscriptionMarkdown();
   } else if (!(await isSubscribed(userId))) {
@@ -85,6 +87,7 @@ export default async function (message) {
       );
 
       answer = result.text;
+      if (userId) await bumpUsage(userId, result.usage).catch(() => {});
 
       const completionTokens = result.usage?.completion_tokens;
       const reasoningTokens = result.usage?.completion_tokens_details?.reasoning_tokens;

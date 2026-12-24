@@ -1,8 +1,10 @@
-// The agent-setup dialogue: BASE_URL → API_KEY → models.
+// Text-input steps: provider URL / API key and manual model id.
 //
-// A user in the middle of onboarding has `users.onboard` set, and their next
-// plain text is consumed here instead of reaching the AI. Any slash-command
-// clears the step first, so /cancel and /help always work.
+// Step names live in users.onboard:
+//   provider-url  — waiting for a custom BASE_URL
+//   provider-key  — waiting for the API key (URL is kept in the pending UI state)
+//   model-add     — waiting for a model id typed by hand
+// Any slash-command clears the step first, so /cancel and /help always work.
 
 import { api } from 'sdk';
 import { DEFAULT_MODEL } from './config.js';
@@ -11,21 +13,22 @@ import {
   ONBOARD,
   addModel,
   clearOnboard,
-  getAgent,
   getModel,
   getUser,
+  getUiState,
   listModels,
-  setAgent,
-  setBaseUrl,
+  patchUiState,
+  saveAgentCredentials,
   setOnboard,
+  setUiState,
 } from './users.js';
 import {
-  agentReadyMarkdown,
-  askApiKeyMarkdown,
-  modelChangedMarkdown,
-  modelPicker,
-  onboardingErrorMarkdown,
-} from './rich.js';
+  askApiKeyScreen,
+  askCustomUrlScreen,
+  modelsScreen,
+  providerErrorScreen,
+  providerKeyErrorScreen,
+} from './screens.js';
 
 /** Delete the user's message so a pasted secret does not stay in the chat. */
 async function deleteUserMessage(message) {
@@ -36,13 +39,18 @@ async function deleteUserMessage(message) {
   }
 }
 
+async function currentModelsView(userId, notice = '', page = 0) {
+  const [models, current] = await Promise.all([listModels(userId), getModel(userId)]);
+  return modelsScreen(models.map((m) => m.id), current, page, notice);
+}
+
 /**
  * Consume the message if it answers an onboarding step.
  * @param {object} message Telegram Message
- * @param {(rich: object) => Promise<unknown>} reply
+ * @param {(screen: object) => Promise<unknown>} send
  * @returns {Promise<boolean>} true when the message was handled
  */
-export async function handleOnboarding(message, reply) {
+export async function handleOnboarding(message, send) {
   const userId = message.from?.id;
   if (!userId) return false;
 
@@ -58,40 +66,56 @@ export async function handleOnboarding(message, reply) {
     return false;
   }
 
-  if (step === ONBOARD.URL) {
+  if (step === ONBOARD.PROVIDER_URL) {
     const baseUrl = normalizeBaseUrl(text);
     if (!baseUrl) {
-      await reply({
-        markdown: onboardingErrorMarkdown('Это не похоже на URL. Пример: `https://api.openai.com/v1`'),
-      });
+      await send(
+        providerErrorScreen('Это не похоже на URL. Пример: https://api.openai.com/v1', {
+          retryData: 'pr:custom',
+        }),
+      );
       return true;
     }
 
-    await setBaseUrl(userId, baseUrl);
-    await setOnboard(userId, ONBOARD.KEY);
-    await reply({ markdown: askApiKeyMarkdown(baseUrl) });
+    await patchUiState(userId, { pendingBaseUrl: baseUrl, gatewayModels: null, gatewayPage: 0 });
+    await setOnboard(userId, ONBOARD.PROVIDER_KEY);
+    await send(askApiKeyScreen(baseUrl));
     return true;
   }
 
-  if (step === ONBOARD.KEY) {
+  if (step === ONBOARD.PROVIDER_KEY) {
     await deleteUserMessage(message);
 
-    const baseUrl = normalizeBaseUrl(user?.baseUrl ?? '');
+    const state = await getUiState(userId);
+    const baseUrl = normalizeBaseUrl(state.pendingBaseUrl ?? user?.baseUrl ?? '');
     if (!baseUrl) {
-      await setOnboard(userId, ONBOARD.URL);
-      await reply({ markdown: onboardingErrorMarkdown('Я потерял адрес шлюза. Пришли BASE_URL заново.') });
+      await setOnboard(userId, ONBOARD.PROVIDER_URL);
+      await send(askCustomUrlScreen());
       return true;
     }
 
     const result = await validateAgent(baseUrl, text, DEFAULT_MODEL);
     if (!result.ok) {
-      await reply({ markdown: onboardingErrorMarkdown(result.error) });
+      await send(providerKeyErrorScreen(result.error, baseUrl));
       return true;
     }
 
-    await setAgent(userId, { baseUrl: result.baseUrl, apiKey: text, models: result.models });
-    await reply({ markdown: agentReadyMarkdown(result.baseUrl, result.models) });
-    await reply(modelPicker(await listModels(userId), await getModel(userId)));
+    await saveAgentCredentials(userId, { baseUrl: result.baseUrl, apiKey: text });
+    await patchUiState(userId, {
+      pendingBaseUrl: null,
+      gatewayModels: result.models,
+      gatewayPage: 0,
+    });
+
+    const models = await listModels(userId);
+    await send(
+      gatewayModelsScreen(
+        result.models,
+        models.map((m) => m.id),
+        0,
+        { connectedBaseUrl: result.baseUrl },
+      ),
+    );
     return true;
   }
 
@@ -100,24 +124,17 @@ export async function handleOnboarding(message, reply) {
     const added = await addModel(userId, text);
 
     if (!added.ok) {
-      await reply({ markdown: onboardingErrorMarkdown(added.error) });
+      await send(await currentModelsView(userId, `⚠️ ${added.error}`));
       return true;
     }
 
     // Adding a model does not switch to it — the user picks it in the list.
-    await reply({ markdown: modelChangedMarkdown(await getModel(userId)) });
-    await reply(modelPicker(await listModels(userId), await getModel(userId)));
+    await send(await currentModelsView(userId, `✅ Модель ${added.id} добавлена.`));
     return true;
   }
 
   // Unknown step (e.g. left over from an older build) — drop it and continue.
   await clearOnboard(userId);
+  await setUiState(userId, {});
   return false;
-}
-
-/** True when the user still needs to finish (or redo) agent setup. */
-export async function needsAgent(message) {
-  const userId = message.from?.id;
-  if (!userId) return false;
-  return !(await getAgent(userId));
 }

@@ -16,7 +16,7 @@ export async function answerQuestion({ chatId, chatType, threadId, replyTo, text
   const history = await getHistory(chatId);
   const [model, agent] = await Promise.all([getModel(userId), getAgent(userId)]);
 
-  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId });
+  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId, userId });
 
   await addMessage(chatId, 'assistant', answer);
   return answer;
@@ -30,7 +30,7 @@ export async function regenerate({ chatId, chatType, threadId, replyTo, userId }
   if (!history.length || history[history.length - 1].role !== 'user') return null;
 
   const [model, agent] = await Promise.all([getModel(userId), getAgent(userId)]);
-  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId });
+  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId, userId });
 
   await addMessage(chatId, 'assistant', answer);
   return answer;

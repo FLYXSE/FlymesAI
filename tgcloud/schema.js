@@ -18,6 +18,10 @@ export const users = table('users', {
   subCheckedAt: integer('sub_checked_at', { mode: 'timestamp' }),
   // Which onboarding step is waiting for a text reply: url | key | model | null.
   onboard: text('onboard'),
+  // Usage counters shown in the profile screen.
+  requests: integer('requests').default(0),
+  promptTokens: integer('prompt_tokens').default(0),
+  completionTokens: integer('completion_tokens').default(0),
   createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
   lastSeen: integer('last_seen', { mode: 'timestamp' }).default(sql`(unixepoch())`),
 });

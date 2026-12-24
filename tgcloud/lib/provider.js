@@ -25,5 +25,34 @@ export function providerFor(modelId) {
   if (!id) return '';
 
   const match = PREFIXES.find(([re]) => re.test(id));
-  return match ? match[1] : 'Elisart';
+  return match ? match[1] : 'OpenAI-compatible';
 }
+
+/** Hostname of a gateway URL (used when the model prefix says nothing). */
+export function providerHost(baseUrl) {
+  try {
+    return new URL(String(baseUrl ?? '')).host;
+  } catch {
+    return String(baseUrl ?? '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  }
+}
+
+/** Human-readable provider: known model family or the gateway hostname. */
+export function providerLabel(modelId, baseUrl) {
+  const id = String(modelId ?? '').trim();
+  const match = id ? PREFIXES.find(([re]) => re.test(id)) : null;
+  if (match) return match[1];
+  const host = providerHost(baseUrl);
+  return host || 'OpenAI-compatible';
+}
+
+
+// Well-known OpenAI-compatible gateways shown as buttons in the provider menu.
+export const PROVIDER_PRESETS = [
+  { key: 'openai', title: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { key: 'openrouter', title: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
+  { key: 'deepseek', title: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+  { key: 'groq', title: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
+  { key: 'together', title: 'Together', baseUrl: 'https://api.together.xyz/v1' },
+  { key: 'cerebras', title: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1' },
+];

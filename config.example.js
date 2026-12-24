@@ -69,3 +69,13 @@ export const HISTORY_CHARS = 24000;
 export const MAX_ANSWER_CHARS = 30000;
 
 export const AI_MAX_TOKENS = 6000;
+
+// Base URL of the static site hosting the menu banners (gif/ → tgcloud.jsonc).
+// Printed by `npx tgcloud push`. Leave empty to render menus without banners.
+export const ASSETS_BASE_URL = 'https://app<app_id>.tgcloud.ai';
+
+// Channels a user must be subscribed to before the bot lets them in.
+// The first entry is the main one shown by the subscription gate.
+export const CHANNELS = [
+  { username: CHANNEL_USERNAME, url: CHANNEL_URL, title: 'README.md' },
+];

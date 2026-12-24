@@ -1,18 +1,20 @@
 // Generates an answer with streaming drafts (private chats) and sends the
 // final result as a Telegram rich message.
 
-import { complete, completeStream } from './ai.js';
+import { completeDetailed, completeStream } from './ai.js';
 import { SYSTEM_PROMPT } from './config.js';
 import { answerMarkdown } from './rich.js';
 import { sendChatAction, sendDraft, sendRich } from './telegram.js';
+import { bumpUsage } from './users.js';
 
 const DRAFT_INTERVAL_MS = 1100;
 
-export async function generate({ chatId, chatType, messages, model, agent, replyTo, threadId }) {
+export async function generate({ chatId, chatType, messages, model, agent, replyTo, threadId, userId }) {
   const payload = [{ role: 'system', content: SYSTEM_PROMPT }, ...messages];
   const canStream = chatType === 'private';
 
   let answer = '';
+  let usage = null;
 
   if (canStream) {
     const draftId = (Date.now() % 2147483647) || 1;
@@ -41,12 +43,16 @@ export async function generate({ chatId, chatType, messages, model, agent, reply
   }
 
   if (!answer.trim()) {
-    answer = await complete(payload, model, agent);
+    const result = await completeDetailed(payload, model, agent);
+    answer = result.text;
+    usage = result.usage;
   }
 
   console.log(`ai answer: ${answer.length} chars (${model})`);
 
   await sendRich(chatId, { markdown: answerMarkdown(answer, { model }) }, { replyTo, threadId });
+
+  if (userId) await bumpUsage(userId, usage).catch(() => {});
 
   return answer.trim();
 }

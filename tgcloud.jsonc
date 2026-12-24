@@ -1,7 +1,7 @@
 {
-  // To host a Mini App, uncomment and set "source" to its build output folder:
-  // "static": {
-  //   "source": "dist"
-  // },
+  // Menu banners (gif/*.mp4) are served as the static site.
+  "static": {
+    "source": "gif"
+  },
   "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json"
 }

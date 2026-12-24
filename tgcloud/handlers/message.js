@@ -1,46 +1,62 @@
-// handlers/message.js — every ordinary message (private chats and groups).
+// handlers/message.js — ordinary messages (private chats and groups).
 //
 // Order of gates:
-//   1. subscription to the required channel (admins skip it)
-//   2. agent onboarding (BASE_URL → API_KEY), private chats only
+//   1. subscription to the required channel (admins skip it; groups stay quiet)
+//   2. onboarding text steps (provider URL/key, manual model id), private only
 //   3. commands
 //   4. the actual AI question
 
 import { BOT_USERNAME } from '../lib/config.js';
-import { addModel, clearOnboard, getAgent, getModel, listModels, removeModel, setModel, setOnboard, ONBOARD } from '../lib/users.js';
+import {
+  addModel,
+  clearOnboard,
+  clearUiState,
+  ensureUser,
+  getAgent,
+  getModel,
+  getUser,
+  getUiState,
+  listModels,
+  removeModel,
+} from '../lib/users.js';
 import { clearHistory, touchChat } from '../lib/repo.js';
 import { answerQuestion, regenerate } from '../lib/chatflow.js';
 import { isSubscribed } from '../lib/subscription.js';
 import { handleOnboarding } from '../lib/onboarding.js';
-import { sendChatAction, sendRich } from '../lib/telegram.js';
+import { sendChatAction } from '../lib/telegram.js';
+import { sendScreen } from '../lib/ui.js';
 import {
-  addModelPrompt,
-  agentBrokenMarkdown,
-  askBaseUrlMarkdown,
-  deleteModelPicker,
-  helpMarkdown,
-  modelChangedMarkdown,
-  modelInPrivateMarkdown,
-  modelPicker,
-  newDialogMarkdown,
-  setupInPrivateMarkdown,
-  subscribeGateMarkdown,
-  welcomeRich,
-} from '../lib/rich.js';
+  agentBrokenScreen,
+  askCustomUrlScreen,
+  gatewayModelsScreen,
+  helpScreen,
+  mainMenuScreen,
+  manualModelScreen,
+  modelInPrivateScreen,
+  modelsScreen,
+  newDialogScreen,
+  plainErrorScreen,
+  providerPresetsScreen,
+  providerScreen,
+  settingsScreen,
+  setupInPrivateScreen,
+  subGateScreen,
+  unknownCommandScreen,
+} from '../lib/screens.js';
 import { friendlyError } from '../lib/errors.js';
 
 const BOT_LOWER = BOT_USERNAME.toLowerCase();
-
-async function modelListMarkdown(userId) {
-  const models = await listModels(userId);
-  return models.map((m) => `- \`${m.id}\``).join('\n');
-}
 
 function parseCommand(text) {
   const match = /^\/([a-z0-9_]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return null;
   if (match[2] && match[2].toLowerCase() !== BOT_LOWER) return null;
   return { name: match[1].toLowerCase(), args: (match[3] ?? '').trim() };
+}
+
+async function openModelsScreen(userId) {
+  const [models, current] = await Promise.all([listModels(userId), getModel(userId)]);
+  return modelsScreen(models.map((m) => m.id), current, 0);
 }
 
 export default async function (message, ctx) {
@@ -53,28 +69,27 @@ export default async function (message, ctx) {
   const replyTo = message.message_id;
   const isPrivate = chatType === 'private';
 
-  const reply = (rich, extra = {}) => sendRich(chatId, rich, { replyTo, threadId, ...extra });
+  const send = (screen) => sendScreen(chatId, screen, { replyTo, threadId });
 
   try {
     await touchChat(message);
+    await ensureUser(userId, message.from);
 
     const text = (message.text ?? message.caption ?? '').trim();
 
     // ── 1. Subscription gate ────────────────────────────────────────────────
     if (!(await isSubscribed(userId))) {
       // In a group a gate message would be spam; the author gets it in private.
-      if (isPrivate) await reply({ markdown: subscribeGateMarkdown() });
+      if (isPrivate) await send(subGateScreen());
       return;
     }
 
-    // ── 2. Onboarding ───────────────────────────────────────────────────────
+    // ── 2. Onboarding text steps ────────────────────────────────────────────
     // Only private chats: a group must not see (or swallow) someone's key.
-    if (isPrivate && (await handleOnboarding(message, reply))) return;
+    if (isPrivate && (await handleOnboarding(message, send))) return;
 
     if (!text) {
-      await reply({
-        markdown: '_Пока я понимаю только текст и подписи к медиа. Напиши вопрос словами — и я отвечу._',
-      });
+      if (isPrivate) await send(await openModelsScreen(userId));
       return;
     }
 
@@ -83,47 +98,70 @@ export default async function (message, ctx) {
     // ── 3. Commands ─────────────────────────────────────────────────────────
     if (command) {
       switch (command.name) {
-        case 'start':
-          if (command.args.toLowerCase().startsWith('model') && isPrivate) {
-            await reply(modelPicker(await listModels(userId), await getModel(userId)));
+        case 'start': {
+          const arg = command.args.toLowerCase();
+          if (arg.startsWith('model')) {
+            if (!isPrivate) {
+              await send(modelInPrivateScreen());
+              return;
+            }
+            await send(await openModelsScreen(userId));
             return;
           }
-          if (command.args.toLowerCase().startsWith('setup') && isPrivate) {
-            await setOnboard(userId, ONBOARD.URL);
-            await reply({ markdown: askBaseUrlMarkdown() });
+          if (arg.startsWith('setup')) {
+            if (!isPrivate) {
+              await send(setupInPrivateScreen());
+              return;
+            }
+            await clearOnboard(userId);
+            await send(providerPresetsScreen(''));
             return;
           }
-          if (!(await getAgent(userId))) {
-            await setOnboard(userId, ONBOARD.URL);
-            await reply({ markdown: askBaseUrlMarkdown() });
+          if (!isPrivate) {
+            await send(setupInPrivateScreen());
             return;
           }
-          await reply(welcomeRich());
+          await clearOnboard(userId);
+          await send(mainMenuScreen(await getUser(userId)));
           return;
+        }
+
+        case 'menu': {
+          if (!isPrivate) {
+            await send(setupInPrivateScreen());
+            return;
+          }
+          await clearOnboard(userId);
+          await send(mainMenuScreen(await getUser(userId)));
+          return;
+        }
 
         case 'help':
-          await reply({ markdown: helpMarkdown(await listModels(userId)) });
+          await send(helpScreen(await listModels(userId)));
           return;
 
-        case 'agent':
+        case 'agent': {
           if (!isPrivate) {
-            await reply({ markdown: modelInPrivateMarkdown() });
+            await send(setupInPrivateScreen());
             return;
           }
-          await setOnboard(userId, ONBOARD.URL);
-          await reply({ markdown: askBaseUrlMarkdown() });
+          await clearOnboard(userId);
+          const [user, agent] = await Promise.all([getUser(userId), getAgent(userId)]);
+          await send(providerScreen({ user, apiKey: agent?.apiKey ?? '' }));
           return;
+        }
 
         case 'new':
         case 'reset':
         case 'clear':
           await clearHistory(chatId);
-          await reply({ markdown: newDialogMarkdown() });
+          await send(newDialogScreen());
           return;
 
-        case 'model': {
+        case 'model':
+        case 'models': {
           if (!isPrivate) {
-            await reply({ markdown: modelInPrivateMarkdown() });
+            await send(modelInPrivateScreen());
             return;
           }
 
@@ -133,96 +171,114 @@ export default async function (message, ctx) {
 
           if (action === 'add') {
             if (!arg) {
-              await setOnboard(userId, ONBOARD.MODEL_ADD);
-              await reply(addModelPrompt());
+              await send(await openModelsScreen(userId));
               return;
             }
-
             const added = await addModel(userId, arg);
-            if (!added.ok) {
-              await reply({ markdown: `⚠️ ${added.error}\n\n${await modelListMarkdown(userId)}` });
-              return;
-            }
-
-            await reply({ markdown: modelChangedMarkdown(await getModel(userId)) });
+            const [models, current] = await Promise.all([listModels(userId), getModel(userId)]);
+            await send(
+              modelsScreen(
+                models.map((m) => m.id),
+                current,
+                0,
+                added.ok ? `✅ Модель ${added.id} добавлена.` : `⚠️ ${added.error}`,
+              ),
+            );
             return;
           }
 
           if (action === 'del' || action === 'delete' || action === 'remove') {
             if (!arg) {
-              await reply(deleteModelPicker(await listModels(userId), await getModel(userId)));
+              const [models, current] = await Promise.all([listModels(userId), getModel(userId)]);
+              await send(modelsScreen(models.map((m) => m.id), current, 0));
               return;
             }
-
             const removed = await removeModel(userId, arg);
-            if (!removed.ok) {
-              await reply({ markdown: `⚠️ ${removed.error}\n\n${await modelListMarkdown(userId)}` });
-              return;
-            }
-
-            await reply({
-              markdown: `🗑 Модель \`${removed.id}\` убрана из списка.\n\n${await modelListMarkdown(userId)}`,
-            });
+            const [models, current] = await Promise.all([listModels(userId), getModel(userId)]);
+            await send(
+              modelsScreen(
+                models.map((m) => m.id),
+                current,
+                0,
+                removed.ok ? `🗑 Модель ${removed.id} убрана.` : `⚠️ ${removed.error}`,
+              ),
+            );
             return;
           }
 
-          if (!action) {
-            await reply(modelPicker(await listModels(userId), await getModel(userId)));
-            return;
-          }
-
-          const models = await listModels(userId);
-          const exact = models.find((m) => m.id.toLowerCase() === action);
-          const fuzzy = models.find((m) => m.id.toLowerCase().includes(action));
-          const model = exact ?? fuzzy;
-
-          if (!model) {
-            await reply({
-              markdown: `Не знаю модель \`${action.slice(0, 40)}\`.\n\n${await modelListMarkdown(userId)}`,
-            });
-            return;
-          }
-
-          await setModel(userId, model.id);
-          await reply({ markdown: modelChangedMarkdown(model.id) });
+          await send(await openModelsScreen(userId));
           return;
         }
 
-        case 'cancel':
+        case 'cancel': {
           await clearOnboard(userId);
-          await reply({ markdown: `Ок, отменил.\n\n${await modelListMarkdown(userId)}` });
+          await clearUiState(userId);
+          if (!isPrivate) return;
+          const [user, agent] = await Promise.all([getUser(userId), getAgent(userId)]);
+          await send(providerScreen({ user, apiKey: agent?.apiKey ?? '' }));
           return;
+        }
 
         case 'retry': {
           await sendChatAction(chatId, 'typing', threadId);
-          const answer = await regenerate({ chatId, chatType, threadId, replyTo, userId });
+          const answer = await regenerate({ chatId, chatType, threadId, replyTo, userId }).catch(() => null);
           if (!answer) {
-            await reply({ markdown: '_Пока нечего повторять — сначала задай вопрос._' });
+            if (isPrivate) await send(settingsScreen());
           }
           return;
         }
 
         case 'id':
-          await reply({
-            markdown: `**Chat:** \`${chatId}\`\n**Type:** \`${chatType}\`\n**User:** \`${userId}\``,
-          });
+          await sendScreen(
+            chatId,
+            {
+              banner: 'help',
+              text: `<b>Chat:</b> <code>${chatId}</code>\n<b>Type:</b> <code>${chatType}</code>\n<b>User:</b> <code>${userId}</code>`,
+            },
+            { replyTo, threadId },
+          );
           return;
 
         default:
-          await reply({
-            markdown: `Неизвестная команда \`/${command.name}\`. Список команд — /help.`,
-          });
+          await send(unknownCommandScreen(command.name));
           return;
       }
     }
 
     // ── 4. AI question ──────────────────────────────────────────────────────
-    // In a group, an unconfigured author is told where to finish setup.
-    const agent = await getAgent(userId);
-    if (!agent) {
-      await reply({ markdown: isPrivate ? askBaseUrlMarkdown() : setupInPrivateMarkdown() });
-      if (isPrivate) await setOnboard(userId, ONBOARD.URL);
-      return;
+    if (!isPrivate) {
+      // In a group the author still needs the agent and a model.
+      if (!(await getAgent(userId)) || !(await getModel(userId))) {
+        await send(setupInPrivateScreen());
+        return;
+      }
+    } else {
+      const agent = await getAgent(userId);
+      if (!agent) {
+        await clearOnboard(userId);
+        await send(providerPresetsScreen(''));
+        return;
+      }
+
+      const model = await getModel(userId);
+      if (!model) {
+        const state = await getUiState(userId);
+        const gatewayModels = Array.isArray(state.gatewayModels) ? state.gatewayModels : [];
+        if (gatewayModels.length) {
+          const models = await listModels(userId);
+          await send(
+            gatewayModelsScreen(
+              gatewayModels,
+              models.map((m) => m.id),
+              0,
+              { connectedBaseUrl: agent.baseUrl },
+            ),
+          );
+        } else {
+          await send(await openModelsScreen(userId));
+        }
+        return;
+      }
     }
 
     const author = message.from?.first_name ?? message.from?.username ?? 'user';
@@ -234,10 +290,10 @@ export default async function (message, ctx) {
     const raw = String(error?.message ?? '');
     // A rejected key is the one error worth a dedicated screen.
     if (/401|403|unauthori[sz]ed|invalid.*key|authentication/i.test(raw)) {
-      if (isPrivate) await reply({ markdown: agentBrokenMarkdown('Шлюз не принял твой ключ (401).') }).catch(() => {});
+      if (isPrivate) await send(agentBrokenScreen('Шлюз не принял твой ключ (401).')).catch(() => {});
       return;
     }
 
-    await reply({ markdown: friendlyError(error) }).catch(() => {});
+    if (isPrivate) await send(plainErrorScreen(friendlyError(error))).catch(() => {});
   }
 }

@@ -36,8 +36,18 @@ function headers(apiKey) {
   };
 }
 
-async function getModels(baseUrl, apiKey) {
-  const res = await fetch(`${baseUrl}/models`, { headers: headers(apiKey) });
+async function fetchWithTimeout(url, options = {}) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS) : null;
+  try {
+    return await fetch(url, { ...options, ...(controller ? { signal: controller.signal } : {}) });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function getModels(baseUrl, apiKey) {
+  const res = await fetchWithTimeout(`${baseUrl}/models`, { headers: headers(apiKey) });
   if (!res.ok) {
     let detail = '';
     try {
@@ -62,7 +72,7 @@ async function getModels(baseUrl, apiKey) {
  * completion: it proves the URL and key work, which is what onboarding needs.
  */
 async function probeChat(baseUrl, apiKey, model) {
-  const res = await fetch(`${baseUrl}/chat/completions`, {
+  const res = await fetchWithTimeout(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: headers(apiKey),
     body: JSON.stringify({
@@ -101,6 +111,40 @@ function explain(status, detail) {
     return `Шлюз ответил ${status}. Похоже, проблема на его стороне — попробуй позже.`;
   }
   return `Шлюз ответил ${status}${detail ? `: ${detail.slice(0, 160)}` : ''}.`;
+}
+
+/**
+ * Strict connection check for the "Проверить подключение" button: GET /models
+ * only (the gateway must report its model list), used to show green connected
+ * + model count or a red 401/404/timeout explanation.
+ * → { ok: true, baseUrl, models } | { ok: false, baseUrl, error }
+ */
+export async function checkConnection(rawBaseUrl, rawApiKey) {
+  const baseUrl = normalizeBaseUrl(rawBaseUrl);
+  if (!baseUrl) {
+    return { ok: false, baseUrl: rawBaseUrl, error: 'Это не похоже на URL. Пример: `https://api.openai.com/v1`' };
+  }
+
+  const apiKey = String(rawApiKey ?? '').trim();
+  if (!apiKey || /\s/.test(apiKey)) {
+    return { ok: false, baseUrl, error: 'Ключ пустой или содержит пробелы.' };
+  }
+
+  try {
+    const listed = await getModels(baseUrl, apiKey);
+    if (listed.ok) return { ok: true, baseUrl, models: listed.models };
+    return { ok: false, baseUrl, error: explain(listed.status, listed.detail) };
+  } catch (error) {
+    const raw = String(error?.message ?? error ?? '');
+    if (/timeout|timed out|abort/i.test(raw)) {
+      return { ok: false, baseUrl, error: `Шлюз не ответил за ${PROBE_TIMEOUT_MS / 1000} секунд (таймаут). Проверь адрес.` };
+    }
+    return {
+      ok: false,
+      baseUrl,
+      error: `Не удалось подключиться к \`${baseUrl}\`. Проверь адрес и доступность шлюза.`,
+    };
+  }
 }
 
 /**

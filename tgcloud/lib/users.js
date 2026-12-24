@@ -2,7 +2,7 @@
 
 import { db } from 'sdk';
 import { eq, sql } from 'sdk/db';
-import { users } from '../schema.js';
+import { settings, users } from '../schema.js';
 import { AI_API_KEY, AI_BASE_URL, DEFAULT_MODEL, MODEL_ID_RE } from './config.js';
 import { isAdmin } from './auth.js';
 import { decrypt, encrypt } from './crypto.js';
@@ -10,6 +10,8 @@ import { decrypt, encrypt } from './crypto.js';
 export const ONBOARD = {
   URL: 'url',
   KEY: 'key',
+  PROVIDER_URL: 'url',
+  PROVIDER_KEY: 'key',
   MODEL: 'model',
   MODEL_ADD: 'model-add',
 };
@@ -39,7 +41,7 @@ export async function ensureUser(userId, from = {}) {
     if (from.username !== undefined) patch.username = from.username ?? null;
     if (from.first_name !== undefined) patch.firstName = from.first_name ?? null;
     await db.update(users).set(patch).where(eq(users.id, userId)).run();
-    return { ...existing, ...patch };
+    return read(userId);
   }
 
   const seed = isAdmin(userId)
@@ -78,6 +80,23 @@ export async function setBaseUrl(userId, baseUrl) {
   await db.update(users).set({ baseUrl }).where(eq(users.id, userId)).run();
 }
 
+
+/**
+ * Save the provider credentials after a successful check, leaving the user's
+ * model list alone (models are added one by one from the Models screen).
+ */
+export async function saveAgentCredentials(userId, { baseUrl, apiKey }) {
+  await db
+    .update(users)
+    .set({
+      baseUrl,
+      apiKey: await encrypt(apiKey),
+      onboard: null,
+    })
+    .where(eq(users.id, userId))
+    .run();
+}
+
 /** Store the API key encrypted and remember the models it reported. */
 export async function setAgent(userId, { baseUrl, apiKey, models }) {
   const ids = Array.isArray(models) ? models.filter((id) => MODEL_ID_RE.test(id)) : [];
@@ -109,10 +128,9 @@ export async function getAgent(userId) {
   return { baseUrl: row.baseUrl, apiKey };
 }
 
-/** Model ids this user can pick from. Never empty. */
+/** Model ids this user can pick from. */
 export async function listModelIds(userId) {
-  const ids = parseIds((await read(userId))?.models);
-  return ids.length ? ids : [];
+  return parseIds((await read(userId))?.models);
 }
 
 /** `[{ id, label }]` — the gateway does not give us labels, so id === label. */
@@ -124,7 +142,7 @@ export async function listModels(userId) {
 export async function getModel(userId) {
   const row = await read(userId);
   const ids = parseIds(row?.models);
-  if (!ids.length) return DEFAULT_MODEL;
+  if (!ids.length) return '';
   return ids.includes(row?.model) ? row.model : ids[0];
 }
 
@@ -192,4 +210,58 @@ export async function setSubCache(userId, subscribed) {
 /** True when the user has an agent configured (URL + readable key). */
 export async function hasAgent(userId) {
   return Boolean(await getAgent(userId));
+}
+
+/** Bump the profile counters after a successful AI answer. */
+export async function bumpUsage(userId, usage) {
+  const prompt = Math.max(0, Number(usage?.prompt_tokens) || 0);
+  const completion = Math.max(0, Number(usage?.completion_tokens) || 0);
+  await db
+    .update(users)
+    .set({
+      requests: sql`coalesce(${users.requests}, 0) + 1`,
+      promptTokens: sql`coalesce(${users.promptTokens}, 0) + ${prompt}`,
+      completionTokens: sql`coalesce(${users.completionTokens}, 0) + ${completion}`,
+    })
+    .where(eq(users.id, userId))
+    .run();
+}
+
+// ── Short-lived UI state (pending provider URL, gateway model list, page) ────
+
+function uiKey(userId) {
+  return `ui:${userId}`;
+}
+
+export async function getUiState(userId) {
+  const row = await db.select().from(settings).where(eq(settings.key, uiKey(userId))).get();
+  if (!row?.value) return {};
+  try {
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function setUiState(userId, state) {
+  const value = JSON.stringify(state ?? {});
+  await db
+    .insert(settings)
+    .values({ key: uiKey(userId), value })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value, updatedAt: sql`(unixepoch())` },
+    })
+    .run();
+}
+
+export async function patchUiState(userId, patch) {
+  const next = { ...(await getUiState(userId)), ...(patch ?? {}) };
+  await setUiState(userId, next);
+  return next;
+}
+
+export async function clearUiState(userId) {
+  await db.delete(settings).where(eq(settings.key, uiKey(userId))).run();
 }

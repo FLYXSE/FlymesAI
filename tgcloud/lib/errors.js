@@ -4,7 +4,7 @@ export function friendlyError(error) {
   const raw = String(error?.message ?? error ?? '');
 
   if (/401|403|unauthorized|invalid.*key|api key/i.test(raw)) {
-    return '🔑 AI-сервис не принял ключ доступа. Проверь `AI_API_KEY` в `tgcloud/lib/config.js`.';
+    return '🔑 AI-сервис не принял ключ доступа. Проверь ключ и адрес шлюза в Настройках → Провайдер.';
   }
   if (/429|too many|rate limit|quota/i.test(raw)) {
     return '⏳ Слишком много запросов к AI-сервису. Подожди немного и попробуй снова.';

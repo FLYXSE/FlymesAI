@@ -1,7 +1,7 @@
 // Small wrappers around the Bot API with graceful fallbacks.
 
 import { api } from 'sdk';
-import { plainText } from './rich.js';
+import { clampPlain, plainText } from './rich.js';
 
 export async function sendChatAction(chatId, action = 'typing', threadId) {
   try {
@@ -35,7 +35,7 @@ export async function sendRich(chatId, richMessage, { replyTo, threadId } = {}) 
     console.warn('sendRichMessage failed:', err?.description ?? err?.message ?? err);
     return api.sendMessage({
       chat_id: chatId,
-      text: plainText(richMessage) || '…',
+      text: clampPlain(plainText(richMessage)),
       ...(reply_parameters ? { reply_parameters } : {}),
       ...(threadId ? { message_thread_id: threadId } : {}),
     });

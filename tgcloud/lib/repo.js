@@ -4,7 +4,7 @@
 // agent belong to the user — see lib/users.js.
 
 import { db } from 'sdk';
-import { eq, and, desc, sql } from 'sdk/db';
+import { eq, desc, sql } from 'sdk/db';
 import { chats, messages } from '../schema.js';
 import { HISTORY_CHARS, HISTORY_MESSAGES } from './config.js';
 
@@ -64,18 +64,9 @@ export async function clearHistory(chatId) {
   await db.delete(messages).where(eq(messages.chatId, chatId)).run();
 }
 
-/** Remove the most recent assistant answer (used by /retry). */
-export async function dropLastAssistant(chatId) {
-  const row = await db
-    .select()
-    .from(messages)
-    .where(and(eq(messages.chatId, chatId), eq(messages.role, 'assistant')))
-    .orderBy(desc(messages.id))
-    .limit(1)
-    .get();
-
-  if (row) await db.delete(messages).where(eq(messages.id, row.id)).run();
-  return row ?? null;
+export async function deleteMessage(id) {
+  if (!id) return;
+  await db.delete(messages).where(eq(messages.id, id)).run();
 }
 
 export async function lastMessage(chatId) {
@@ -86,4 +77,20 @@ export async function lastMessage(chatId) {
     .orderBy(desc(messages.id))
     .limit(1)
     .get();
+}
+
+/** True when the latest message can be answered or regenerated. */
+export async function canRetry(chatId) {
+  const rows = await db
+    .select()
+    .from(messages)
+    .where(eq(messages.chatId, chatId))
+    .orderBy(desc(messages.id))
+    .limit(2)
+    .all();
+
+  const last = rows[0];
+  if (!last) return false;
+  if (last.role === 'user') return true;
+  return last.role === 'assistant' && rows[1]?.role === 'user';
 }

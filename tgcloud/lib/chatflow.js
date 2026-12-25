@@ -1,37 +1,44 @@
 // The two conversation flows shared by the message and callback handlers.
+//
+// AI calls are slow (often > 3 s), while a Telegram update handler has a short
+// wall-clock budget. Both flows only write the user message and enqueue the
+// background `answer` task; that task owns generation and delivery.
 
-import { addMessage, dropLastAssistant, getHistory } from './repo.js';
-import { getAgent, getModel } from './users.js';
-import { generate } from './generate.js';
+import { tasks } from 'sdk';
+import { addMessage, canRetry } from './repo.js';
 
 /**
- * Store the user's message, answer it, and store the answer.
+ * Store the user's message and enqueue answering it in the background.
  * `userId` owns the agent and the model; `chatId` owns the history.
  */
 export async function answerQuestion({ chatId, chatType, threadId, replyTo, text, author, userId }) {
   const content = chatType === 'private' ? text : `[${author ?? 'user'}]: ${text}`;
 
   await addMessage(chatId, 'user', content);
-
-  const history = await getHistory(chatId);
-  const [model, agent] = await Promise.all([getModel(userId), getAgent(userId)]);
-
-  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId, userId });
-
-  await addMessage(chatId, 'assistant', answer);
-  return answer;
+  await tasks.enqueue('answer', {
+    action: 'answer',
+    chatId,
+    chatType,
+    threadId: threadId ?? null,
+    replyTo: replyTo ?? null,
+    userId,
+  });
 }
 
-/** Drop the last answer and regenerate it from the existing history. */
+/**
+ * Enqueue regeneration of the latest answer (or answering the latest unanswered
+ * question). Returns false when there is nothing to retry.
+ */
 export async function regenerate({ chatId, chatType, threadId, replyTo, userId }) {
-  await dropLastAssistant(chatId);
+  if (!(await canRetry(chatId))) return false;
 
-  const history = await getHistory(chatId);
-  if (!history.length || history[history.length - 1].role !== 'user') return null;
-
-  const [model, agent] = await Promise.all([getModel(userId), getAgent(userId)]);
-  const answer = await generate({ chatId, chatType, messages: history, model, agent, replyTo, threadId, userId });
-
-  await addMessage(chatId, 'assistant', answer);
-  return answer;
+  await tasks.enqueue('answer', {
+    action: 'retry',
+    chatId,
+    chatType,
+    threadId: threadId ?? null,
+    replyTo: replyTo ?? null,
+    userId,
+  });
+  return true;
 }

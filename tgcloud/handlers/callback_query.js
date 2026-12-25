@@ -44,7 +44,7 @@ import {
   subCheckFailedScreen,
   subGateScreen,
 } from '../lib/screens.js';
-import { friendlyError } from '../lib/errors.js';
+import { friendlyError, safeError } from '../lib/errors.js';
 
 export default async function (query) {
   const message = query.message;
@@ -354,10 +354,23 @@ export default async function (query) {
 
       // ── AI answer button ─────────────────────────────────────────────────
       case 'retry': {
-        await toast();
-        if (!chatId) return;
-        const answer = await regenerate({ chatId, chatType, threadId, userId });
-        if (!answer) await toast('Пока нечего повторять — сначала задай вопрос', true);
+        if (!chatId) {
+          await toast();
+          return;
+        }
+        let queued = false;
+        try {
+          queued = await regenerate({ chatId, chatType, threadId, userId });
+        } catch (error) {
+          console.error('retry enqueue failed:', safeError(error));
+          await toast('Не получилось повторить — попробуй ещё раз', true);
+          return;
+        }
+        if (!queued) {
+          await toast('Пока нечего повторять — сначала задай вопрос', true);
+          return;
+        }
+        await toast('Повторяю ответ…');
         return;
       }
 
@@ -509,7 +522,7 @@ export default async function (query) {
 
     await toast();
   } catch (error) {
-    console.error('callback handler failed:', error);
+    console.error('callback handler failed:', safeError(error));
     const raw = String(error?.message ?? '');
     try {
       if (/401|403|unauthori[sz]ed|invalid.*key|authentication/i.test(raw)) {

@@ -38,12 +38,11 @@ import {
   plainErrorScreen,
   providerPresetsScreen,
   providerScreen,
-  settingsScreen,
   setupInPrivateScreen,
   subGateScreen,
   unknownCommandScreen,
 } from '../lib/screens.js';
-import { friendlyError } from '../lib/errors.js';
+import { friendlyError, safeError } from '../lib/errors.js';
 
 const BOT_LOWER = BOT_USERNAME.toLowerCase();
 
@@ -220,11 +219,14 @@ export default async function (message, ctx) {
         }
 
         case 'retry': {
-          await sendChatAction(chatId, 'typing', threadId);
-          const answer = await regenerate({ chatId, chatType, threadId, replyTo, userId }).catch(() => null);
-          if (!answer) {
-            if (isPrivate) await send(settingsScreen());
+          const queued = await regenerate({ chatId, chatType, threadId, replyTo, userId });
+          if (!queued) {
+            if (isPrivate) {
+              await send(plainErrorScreen('Пока нечего повторять — сначала задай вопрос.'));
+            }
+            return;
           }
+          await sendChatAction(chatId, 'typing', threadId);
           return;
         }
 
@@ -285,7 +287,7 @@ export default async function (message, ctx) {
     await sendChatAction(chatId, 'typing', threadId);
     await answerQuestion({ chatId, chatType, threadId, replyTo, text, author, userId });
   } catch (error) {
-    console.error('message handler failed:', error);
+    console.error('message handler failed:', safeError(error));
 
     const raw = String(error?.message ?? '');
     // A rejected key is the one error worth a dedicated screen.

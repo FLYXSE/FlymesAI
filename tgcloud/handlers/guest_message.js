@@ -6,41 +6,30 @@
 //
 // Each asker is answered with *their own* agent (BASE_URL + key + model);
 // guest mode has no chat of its own, so no history is used.
+//
+// The AI call happens in tasks/guest_answer.js: the guest query is short-lived,
+// so we answer it immediately with a placeholder and keep the returned
+// inline_message_id for the task to edit.
 
-import { api } from 'sdk';
-import { completeDetailed } from '../lib/ai.js';
-import { BOT_USERNAME, DEFAULT_MODEL, SYSTEM_PROMPT } from '../lib/config.js';
-import { bumpUsage, ensureUser, getAgent, getModel } from '../lib/users.js';
+import { api, tasks } from 'sdk';
+import { cleanText, greetingMarkdown, noSetupMarkdown, noSubscriptionMarkdown } from '../lib/guest.js';
+import { ensureUser, getAgent } from '../lib/users.js';
 import { isSubscribed } from '../lib/subscription.js';
-import { providerFor } from '../lib/provider.js';
 import { answerMarkdown } from '../lib/rich.js';
-import { friendlyError } from '../lib/errors.js';
+import { safeError } from '../lib/errors.js';
 
-function cleanText(value) {
-  return String(value ?? '')
-    .replace(new RegExp(`@${BOT_USERNAME}`, 'gi'), ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function noSetupMarkdown() {
-  return [
-    `Привет! Я **${BOT_USERNAME}** — AI-ассистент.`,
-    '',
-    `Чтобы я мог ответить здесь, настрой агента в личке: пришли BASE_URL и свой API-ключ.`,
-    '',
-    `[Открыть личку](https://t.me/${BOT_USERNAME})`,
-  ].join('\n');
-}
-
-function noSubscriptionMarkdown() {
-  return [
-    `Привет! Я **${BOT_USERNAME}** — AI-ассистент.`,
-    '',
-    `Чтобы я отвечал, подпишись на канал и настрой агента в личке.`,
-    '',
-    `[Открыть личку](https://t.me/${BOT_USERNAME})`,
-  ].join('\n');
+async function answerGuest(queryId, question, markdown) {
+  return api.answerGuestQuery({
+    guest_query_id: String(queryId),
+    result: {
+      type: 'article',
+      id: `g${Date.now().toString(36)}`,
+      title: question ? question.slice(0, 60) : 'AI FLYMES',
+      input_message_content: {
+        rich_message: { markdown },
+      },
+    },
+  });
 }
 
 export default async function (message) {
@@ -55,89 +44,70 @@ export default async function (message) {
     message.quote?.text ??
     '';
 
-  let answer;
-  let stats;
-
   if (userId) await ensureUser(userId, message.from ?? {});
 
+  let quickAnswer = null;
   if (!userId) {
-    answer = noSubscriptionMarkdown();
+    quickAnswer = noSubscriptionMarkdown();
   } else if (!(await isSubscribed(userId))) {
-    answer = noSubscriptionMarkdown();
+    quickAnswer = noSubscriptionMarkdown();
   } else if (!(await getAgent(userId))) {
-    answer = noSetupMarkdown();
+    quickAnswer = noSetupMarkdown();
   } else if (!question) {
-    answer = `Привет! Я **${BOT_USERNAME}** — AI-ассистент.\n\nУпомяни меня вместе с вопросом, например: \`@${BOT_USERNAME} объясни квантовую запутанность\`. Я отвечу прямо в этом чате.`;
-  } else {
-    const userContent = context
-      ? `Сообщение, на которое ответили:\n"""\n${cleanText(context).slice(0, 4000)}\n"""\n\nВопрос:\n${question}`
-      : question;
-
-    try {
-      const [agent, model] = await Promise.all([getAgent(userId), getModel(userId)]);
-
-      const result = await completeDetailed(
-        [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userContent },
-        ],
-        model || DEFAULT_MODEL,
-        agent,
-        3000,
-      );
-
-      answer = result.text;
-      if (userId) await bumpUsage(userId, result.usage).catch(() => {});
-
-      const completionTokens = result.usage?.completion_tokens;
-      const reasoningTokens = result.usage?.completion_tokens_details?.reasoning_tokens;
-
-      stats = {
-        model: result.model,
-        requestedModel: model,
-        provider: providerFor(result.model),
-        elapsedMs: result.elapsedMs,
-        completionTokens,
-        reasoningTokens,
-        tokensPerSecond:
-          Number.isFinite(completionTokens) && result.elapsedMs > 0
-            ? completionTokens / (result.elapsedMs / 1000)
-            : null,
-      };
-    } catch (error) {
-      console.error('guest AI failed:', error);
-      answer = friendlyError(error);
-    }
+    quickAnswer = greetingMarkdown();
   }
 
-  const markdown = answerMarkdown(answer, {
-    guest: true,
-    question: question || cleanText(context),
-    stats,
-  });
+  if (quickAnswer) {
+    const title = question || cleanText(context);
+    try {
+      await answerGuest(
+        queryId,
+        title,
+        answerMarkdown(quickAnswer, { guest: true, question: title }),
+      );
+    } catch (error) {
+      console.error('answerGuestQuery failed:', safeError(error));
+    }
+    return;
+  }
 
-  if (stats) {
-    const used = stats.requestedModel !== stats.model ? `${stats.requestedModel} → ${stats.model}` : stats.model;
-    console.log(
-      `guest answer: ${String(answer).length} chars · ${used} (${stats.provider}) · ` +
-        `${stats.elapsedMs} ms · ${stats.tokensPerSecond ? stats.tokensPerSecond.toFixed(1) : '?'} tok/s · ` +
-        `${stats.completionTokens ?? '?'} tok`,
-    );
+  // Answer the short-lived guest query right away so it cannot expire while
+  // the model is generating; then let the background task edit the message.
+  let sent;
+  try {
+    sent = await answerGuest(queryId, question, '⏳ Думаю…');
+  } catch (error) {
+    console.error('answerGuestQuery failed:', safeError(error));
+    return;
+  }
+
+  const inlineMessageId = sent?.inline_message_id;
+  if (!inlineMessageId) {
+    console.error('guest answer: missing inline_message_id');
+    return;
   }
 
   try {
-    await api.answerGuestQuery({
-      guest_query_id: queryId,
-      result: {
-        type: 'article',
-        id: `g${Date.now().toString(36)}`,
-        title: question ? question.slice(0, 60) : 'AI FLYMES',
-        input_message_content: {
-          rich_message: { markdown },
-        },
-      },
+    await tasks.enqueue('guest_answer', {
+      inlineMessageId,
+      userId,
+      question,
+      context: cleanText(context).slice(0, 4000),
     });
   } catch (error) {
-    console.error('answerGuestQuery failed:', error?.description ?? error?.message ?? error);
+    console.error('guest task enqueue failed:', safeError(error));
+    try {
+      await api.editMessageText({
+        inline_message_id: inlineMessageId,
+        rich_message: {
+          markdown: answerMarkdown('😔 Не получилось запустить ответ. Попробуй ещё раз.', {
+            guest: true,
+            question,
+          }),
+        },
+      });
+    } catch (editError) {
+      console.error('guest placeholder edit failed:', safeError(editError));
+    }
   }
 }

@@ -403,6 +403,13 @@ export function plainText(rich) {
   return '…';
 }
 
+/** Clamp plain text to Telegram's 1–4096 character limit. */
+export function clampPlain(text, limit = 4096) {
+  const clean = String(text ?? '').trim() || '…';
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit - 1)}…`;
+}
+
 function blocksToText(blocks) {
   return blocks.map(blockToText).filter(Boolean).join('\n');
 }

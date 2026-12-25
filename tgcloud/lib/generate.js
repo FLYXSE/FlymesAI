@@ -25,7 +25,7 @@ export async function generate({ chatId, chatType, messages, model, agent, reply
     void sendDraft(chatId, draftId, '<tg-thinking>Думаю…</tg-thinking>', threadId);
 
     try {
-      answer = await completeStream(payload, model, agent, (partial) => {
+      const result = await completeStream(payload, model, agent, (partial) => {
         const now = Date.now();
         if (draftInFlight || now - lastDraftAt < DRAFT_INTERVAL_MS) return;
         lastDraftAt = now;
@@ -34,6 +34,8 @@ export async function generate({ chatId, chatType, messages, model, agent, reply
           draftInFlight = false;
         });
       });
+      answer = result.text;
+      usage = result.usage;
     } catch (err) {
       console.warn('streaming failed, falling back to buffered:', err?.message ?? err);
       answer = '';

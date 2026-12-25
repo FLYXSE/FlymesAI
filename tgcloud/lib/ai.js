@@ -88,52 +88,71 @@ export async function complete(messages, model, agent, maxTokens = AI_MAX_TOKENS
 
 /**
  * Streaming completion (SSE). Calls `onText(fullTextSoFar)` while tokens arrive
- * and returns the final text. Throws on transport/API errors so the caller can
- * fall back to `complete()`.
+ * and returns `{ text, usage }` for the final answer. Throws on transport/API
+ * errors so the caller can fall back to `completeDetailed()`.
  */
 export async function completeStream(messages, model, agent, onText) {
-  const res = await post(
-    agent,
-    {
-      model,
-      messages,
-      temperature: 0.7,
-      max_tokens: AI_MAX_TOKENS,
-      stream: true,
-    },
-    { stream: true },
-  );
+  const body = {
+    model,
+    messages,
+    temperature: 0.7,
+    max_tokens: AI_MAX_TOKENS,
+    stream: true,
+  };
+
+  let res;
+  try {
+    // Ask OpenAI-compatible gateways to include token usage in the final SSE
+    // chunk. Older gateways may reject the option with 400 — retry without it.
+    res = await post(
+      agent,
+      { ...body, stream_options: { include_usage: true } },
+      { stream: true },
+    );
+  } catch (error) {
+    if (!/^AI 400:/.test(String(error?.message ?? ''))) throw error;
+    res = await post(agent, body, { stream: true });
+  }
 
   if (!res.body) throw new Error('AI stream: empty body');
 
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let text = '';
+  let usage = null;
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+
+    try {
+      const json = JSON.parse(payload);
+      if (json?.usage && typeof json.usage === 'object') usage = json.usage;
+
+      const delta = json?.choices?.[0]?.delta?.content;
+      if (delta) {
+        text += delta;
+        onText?.(text);
+      }
+    } catch {
+      // Ignore keep-alive / malformed chunks.
+    }
+  };
 
   for await (const chunk of res.body) {
     buffer += decoder.decode(chunk, { stream: true });
 
     let newline;
     while ((newline = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newline).trim();
+      handleLine(buffer.slice(0, newline));
       buffer = buffer.slice(newline + 1);
-
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-
-      try {
-        const json = JSON.parse(payload);
-        const delta = json?.choices?.[0]?.delta?.content;
-        if (delta) {
-          text += delta;
-          onText?.(text);
-        }
-      } catch {
-        // Ignore keep-alive / malformed chunks.
-      }
     }
   }
 
-  return text.trim();
+  buffer += decoder.decode();
+  if (buffer.trim()) handleLine(buffer);
+
+  return { text: text.trim(), usage };
 }

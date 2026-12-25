@@ -42,6 +42,33 @@ export async function sendRich(chatId, richMessage, { replyTo, threadId } = {}) 
   }
 }
 
+/** Edit a rich message in place, falling back to plain text on errors. */
+export async function editRich(chatId, messageId, richMessage) {
+  try {
+    return await api.editMessageText({
+      chat_id: chatId,
+      message_id: messageId,
+      rich_message: richMessage,
+    });
+  } catch (err) {
+    const detail = err?.description ?? err?.message ?? String(err);
+    if (/message is not modified/i.test(detail)) return { message_id: messageId };
+    console.warn('editMessageText rich failed, falling back to text:', detail);
+  }
+
+  try {
+    return await api.editMessageText({
+      chat_id: chatId,
+      message_id: messageId,
+      text: clampPlain(plainText(richMessage)),
+    });
+  } catch (err) {
+    const detail = err?.description ?? err?.message ?? String(err);
+    if (/message is not modified/i.test(detail)) return { message_id: messageId };
+    throw err;
+  }
+}
+
 /** Fire-and-forget streaming draft (private chats only). */
 export async function sendDraft(chatId, draftId, markdown, threadId) {
   try {

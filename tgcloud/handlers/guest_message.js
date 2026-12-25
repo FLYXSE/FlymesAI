@@ -9,13 +9,14 @@
 //
 // The AI call happens in tasks/guest_answer.js: the guest query is short-lived,
 // so we answer it immediately with a placeholder and keep the returned
-// inline_message_id for the task to edit.
+// inline_message_id for the task to edit/stream into.
 
 import { api, tasks } from 'sdk';
 import { cleanText, greetingMarkdown, noSetupMarkdown, noSubscriptionMarkdown } from '../lib/guest.js';
 import { ensureUser, getAgent } from '../lib/users.js';
 import { isSubscribed } from '../lib/subscription.js';
 import { answerMarkdown } from '../lib/rich.js';
+import { phaseMarkdown } from '../lib/status.js';
 import { safeError } from '../lib/errors.js';
 
 async function answerGuest(queryId, question, markdown) {
@@ -72,10 +73,10 @@ export default async function (message) {
   }
 
   // Answer the short-lived guest query right away so it cannot expire while
-  // the model is generating; then let the background task edit the message.
+  // the model is generating; then let the background task stream/edit it.
   let sent;
   try {
-    sent = await answerGuest(queryId, question, '⏳ Думаю…');
+    sent = await answerGuest(queryId, question, phaseMarkdown('thinking'));
   } catch (error) {
     console.error('answerGuestQuery failed:', safeError(error));
     return;

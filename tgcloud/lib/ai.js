@@ -86,17 +86,35 @@ export async function complete(messages, model, agent, maxTokens = AI_MAX_TOKENS
   return text;
 }
 
+function streamCallbacks(handlers) {
+  if (typeof handlers === 'function') return { onText: handlers, onEvent: null };
+  if (handlers && typeof handlers === 'object') return handlers;
+  return {};
+}
+
+function nonEmpty(value) {
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === 'object') return Object.keys(value).length > 0;
+  return Boolean(value);
+}
+
 /**
- * Streaming completion (SSE). Calls `onText(fullTextSoFar)` while tokens arrive
- * and returns `{ text, usage }` for the final answer. Throws on transport/API
- * errors so the caller can fall back to `completeDetailed()`.
+ * Streaming completion (SSE). Reports content (`delta.content`), reasoning
+ * (`delta.reasoning_content` / `delta.reasoning`), tool/search events and the
+ * final `usage` chunk. `handlers` is either `onText(fullTextSoFar)` or an
+ * object `{ onText, onEvent }`; `onEvent` receives `{ phase, text, reasoning,
+ * usage, model }` where phase is `thinking | reasoning | searching | writing`.
+ * Returns `{ text, reasoning, usage, model, elapsedMs }`. Throws on transport/
+ * API errors so the caller can fall back to `completeDetailed()`.
  */
-export async function completeStream(messages, model, agent, onText) {
+export async function completeStream(messages, model, agent, handlers, maxTokens = AI_MAX_TOKENS) {
+  const { onText, onEvent } = streamCallbacks(handlers);
+  const started = Date.now();
   const body = {
     model,
     messages,
     temperature: 0.7,
-    max_tokens: AI_MAX_TOKENS,
+    max_tokens: maxTokens,
     stream: true,
   };
 
@@ -119,7 +137,15 @@ export async function completeStream(messages, model, agent, onText) {
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let text = '';
+  let reasoning = '';
   let usage = null;
+  let responseModel = model;
+  let phase = 'thinking';
+
+  const emit = (nextPhase = phase) => {
+    phase = nextPhase;
+    onEvent?.({ phase, text, reasoning, usage, model: responseModel });
+  };
 
   const handleLine = (rawLine) => {
     const line = rawLine.trim();
@@ -129,12 +155,45 @@ export async function completeStream(messages, model, agent, onText) {
 
     try {
       const json = JSON.parse(payload);
+      if (json?.model) responseModel = json.model;
       if (json?.usage && typeof json.usage === 'object') usage = json.usage;
 
-      const delta = json?.choices?.[0]?.delta?.content;
-      if (delta) {
-        text += delta;
+      const choice = json?.choices?.[0];
+      const delta = choice?.delta ?? {};
+      const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
+      const contentDelta = delta.content;
+      const toolDelta =
+        nonEmpty(delta.tool_calls) ||
+        nonEmpty(delta.function_call) ||
+        nonEmpty(choice?.message?.tool_calls) ||
+        nonEmpty(json?.search_results) ||
+        nonEmpty(delta.annotations);
+
+      let nextPhase = phase;
+      let changed = false;
+
+      if (toolDelta && nextPhase !== 'searching' && !contentDelta) {
+        nextPhase = 'searching';
+        changed = true;
+      }
+      if (reasoningDelta) {
+        reasoning += String(reasoningDelta);
+        if (nextPhase !== 'reasoning' && nextPhase !== 'writing') {
+          nextPhase = 'reasoning';
+          changed = true;
+        }
+      }
+      if (contentDelta) {
+        text += String(contentDelta);
+        if (nextPhase !== 'writing') {
+          nextPhase = 'writing';
+          changed = true;
+        }
         onText?.(text);
+      }
+
+      if (changed || reasoningDelta || contentDelta || (json?.usage && typeof json.usage === 'object')) {
+        emit(nextPhase);
       }
     } catch {
       // Ignore keep-alive / malformed chunks.
@@ -154,5 +213,11 @@ export async function completeStream(messages, model, agent, onText) {
   buffer += decoder.decode();
   if (buffer.trim()) handleLine(buffer);
 
-  return { text: text.trim(), usage };
+  return {
+    text: text.trim(),
+    reasoning: reasoning.trim(),
+    usage,
+    model: responseModel,
+    elapsedMs: Date.now() - started,
+  };
 }

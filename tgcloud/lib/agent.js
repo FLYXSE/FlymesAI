@@ -38,11 +38,16 @@ function headers(apiKey) {
 
 async function fetchWithTimeout(url, options = {}) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS) : null;
+  // The Serverless runtime has no timers (no setTimeout); guard so the request
+  // still runs even when a timeout cannot be scheduled.
+  const timer =
+    controller && typeof setTimeout === 'function'
+      ? setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+      : null;
   try {
     return await fetch(url, { ...options, ...(controller ? { signal: controller.signal } : {}) });
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
   }
 }
 

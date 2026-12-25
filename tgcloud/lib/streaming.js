@@ -1,4 +1,8 @@
 // Shared throttled editor and status builders for streaming answers.
+//
+// The Serverless runtime has no timers (no setTimeout), so throttling is
+// timer-free: pushes check the time since the last edit and coalesce into the
+// newest pending markdown, flushed when the in-flight edit settles.
 
 import { phaseMarkdown } from './status.js';
 
@@ -7,58 +11,46 @@ export const EDIT_INTERVAL_MS = 1200;
 /**
  * Throttled editor: keeps the latest markdown, sends at most once per
  * `intervalMs`, never overlaps calls and exposes `finish(markdown)` which
- * cancels a pending timer, waits for an in-flight edit and sends the final text.
+ * waits for an in-flight edit and sends the final text.
  */
 export function createThrottledEditor(editFn, intervalMs = EDIT_INTERVAL_MS) {
   let lastSent = null;
   let pending = null;
-  let timer = null;
   let chain = Promise.resolve();
   let lastRunAt = 0;
   let edits = 0;
+  let inFlight = false;
 
-  const run = (markdown) => {
-    if (!markdown || markdown === lastSent) return chain;
+  const flush = () => {
+    if (inFlight || !pending || pending === lastSent) return;
+    if (Date.now() - lastRunAt < intervalMs) return;
+
+    const markdown = pending;
+    pending = null;
     lastSent = markdown;
     lastRunAt = Date.now();
+    inFlight = true;
+    edits += 1;
     chain = chain
       .then(async () => {
-        edits += 1;
         await editFn(markdown);
       })
-      .catch(() => {});
-    return chain;
-  };
-
-  const schedule = () => {
-    if (timer) return;
-    const wait = Math.max(0, intervalMs - (Date.now() - lastRunAt));
-    timer = setTimeout(() => {
-      timer = null;
-      if (pending) {
-        const next = pending;
-        pending = null;
-        run(next);
-      }
-    }, wait);
+      .catch(() => {})
+      .then(() => {
+        inFlight = false;
+        // Flush the newest state once the in-flight edit settles if the
+        // throttle window has already elapsed.
+        flush();
+      });
   };
 
   return {
     push(markdown) {
       if (!markdown || markdown === lastSent) return;
       pending = markdown;
-      if (!timer && Date.now() - lastRunAt >= intervalMs) {
-        pending = null;
-        run(markdown);
-      } else {
-        schedule();
-      }
+      flush();
     },
     async finish(markdown) {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
       pending = null;
       await chain;
       lastSent = markdown;

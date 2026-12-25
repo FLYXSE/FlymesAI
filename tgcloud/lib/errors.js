@@ -20,6 +20,9 @@ export function friendlyError(error) {
   if (/429|too many|rate limit|quota/i.test(raw)) {
     return '⏳ Слишком много запросов к AI-сервису. Подожди немного и попробуй снова.';
   }
+  if (/^AI 5\d\d:|temporarily unavailable|service unavailable|bad gateway|gateway timeout|maintenance/i.test(raw)) {
+    return '🔧 AI-сервис сейчас временно недоступен. Попробуй ещё раз чуть позже.';
+  }
   if (/timeout|timed out|network|fetch failed|ECONN|ENOTFOUND/i.test(raw)) {
     return '🌐 Не удалось связаться с AI-сервисом. Попробуй ещё раз через минуту.';
   }
